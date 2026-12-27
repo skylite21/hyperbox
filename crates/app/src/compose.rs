@@ -1274,6 +1274,31 @@ mod tests {
         );
     }
 
+    /// The images in the person's own signature go with the mail, not as `data:` (Gmail and
+    /// Outlook drop those) and not through the image host.
+    #[test]
+    fn a_signatures_data_image_goes_as_a_part_of_the_mail() {
+        let mut request = request(Kind::New, "Hello");
+        request.message = -1;
+        request.signature = Some(SignatureUse {
+            html: String::new(),
+            stored: Some(serde_json::json!({
+                "v": 2, "design": "custom", "fields": {},
+                "html": "<b>Lina</b><img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"Acme\">",
+            })),
+            below: false,
+        });
+        let (raw, body, parsed) = sent(request.draft(None, 0).unwrap());
+        assert!(!raw.contains("data:image"), "{raw}");
+        let html = body.html.unwrap();
+        assert!(
+            html.contains("<b>Lina</b><img src=\"cid:image1.s@example.com\" alt=\"Acme\">"),
+            "{html}"
+        );
+        assert_eq!(parsed.attachments.len(), 1);
+        assert_eq!(parsed.attachments[0].data, b"\x89PNG\r\n\x1a\n");
+    }
+
     const NEWSLETTER: &str = "<!DOCTYPE html><html><head><style>td{color:navy}</style></head>\
         <body><table width=\"600\"><tr><td>Your <b>receipt</b></td></tr></table></body></html>";
 

@@ -87,3 +87,10 @@ The first stored form was the composer editor's HTML and three switches, `{ html
 - **An image comes from a `site`, a `url` or an `svg`**, and Hyperbox gets or draws it. The agent finds the address; it never sends the bytes.
 - **Hyperbox's own fetch asks public hosts only**: https, each address of the host public, the same check on each redirect and on each icon a page names, and no proxy (`hyperbox_net::public_host`, the guard of mail images). It opens no local file. The look at a company's website uses the same client.
 - **What it costs.** A request to change an image itself ("make the logo a grey circle") has no tool now: the agent draws an SVG, or uses the image as it is.
+
+## Update (2026-12-27): images inside the person's own HTML
+- **The rule.** A `Custom` signature also keeps `img src` with a PNG, JPEG or GIF as a base64 `data:` URL. Hyperbox's designs and an AI design keep the strict rule. The 64 KB limit of the signature's HTML counts the base64 text, so it also limits the images.
+- **The mail carries them as parts.** Gmail and Outlook drop `data:` images, so `hyperbox_mime::build` writes each one as an inline part with a Content-ID in `multipart/related`, and the HTML names it by `cid:`. The same image twice is one part. The stored signature, the preview and the saved draft keep the `data:` form.
+- **Why.** A mail program that blocks remote images shows these at once, no server sees when the mail is read, and the image goes to no host.
+- **What it costs.** Every mail is larger by the images, and some programs list them as attachments. The person chooses this with their own HTML; the image host stays the default for every other design.
+- **A quoted original** with `data:` images gets the same parts, so its images show in Gmail and Outlook too.

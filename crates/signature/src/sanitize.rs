@@ -39,9 +39,10 @@ pub enum RemoteImages {
     /// None: a design made by Hyperbox or AI.
     #[default]
     Drop,
-    /// Only these addresses: an agent keeps the ones the person set, and adds none.
+    /// Only these addresses, and `data:` images (which load from nowhere): an agent keeps the
+    /// ones the person set, and adds none.
     Only(BTreeSet<String>),
-    /// Every `https:` address: the person's own HTML.
+    /// Every `https:` address, and `data:` images: the person's own HTML.
     Https,
 }
 
@@ -49,8 +50,10 @@ impl RemoteImages {
     fn keep(&self, url: &str) -> bool {
         match self {
             RemoteImages::Drop => false,
-            RemoteImages::Only(listed) => listed.contains(url) && is_remote_image(url),
-            RemoteImages::Https => is_remote_image(url),
+            RemoteImages::Only(listed) => {
+                is_data_image(url) || listed.contains(url) && is_remote_image(url)
+            }
+            RemoteImages::Https => is_data_image(url) || is_remote_image(url),
         }
     }
 }
@@ -120,6 +123,26 @@ pub fn is_remote_image(url: &str) -> bool {
     }
     let host = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
     !host.is_empty() && !host.contains('@')
+}
+
+/// True for a PNG, JPEG or GIF as a base64 `data:` URL. The mail carries it as a part of its own
+/// (`hyperbox_mime::build`), because Gmail and Outlook drop `data:` images.
+pub fn is_data_image(url: &str) -> bool {
+    let Some(data) = ["png", "jpeg", "jpg", "gif"].iter().find_map(|kind| {
+        url.strip_prefix("data:image/")?
+            .strip_prefix(kind)?
+            .strip_prefix(";base64,")
+    }) else {
+        return false;
+    };
+    // The first bytes of each format, in base64.
+    ["iVBORw0KGgo", "/9j/", "R0lGOD"]
+        .iter()
+        .any(|start| data.starts_with(start))
+        && data
+            .trim_end_matches('=')
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
 }
 
 /// Every distinct `<img src="...">` address in `html` that passes [`is_remote_image`].
@@ -404,6 +427,40 @@ mod tests {
             "<table><tr><td width=\"100%\" bgcolor=\"#ffffff\">t</td></tr></table>"
         );
         assert_eq!(clean("<!-- hi --><p>t</p>"), "<p>t</p>");
+    }
+
+    #[test]
+    fn data_images_stay_only_in_the_persons_own_html() {
+        const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+        let html = format!("<img src=\"{PNG}\" alt=\"Acme\">");
+        for remote_images in [RemoteImages::Https, RemoteImages::Only(Default::default())] {
+            let own = Policy {
+                remote_images,
+                ..Policy::default()
+            };
+            assert_eq!(sanitize(&html, &own).unwrap().html, html);
+        }
+        assert_eq!(clean(&html), "", "a design made by Hyperbox or AI");
+        let listed = Policy {
+            only_images: Some([PNG.to_owned()].into()),
+            remote_images: RemoteImages::Https,
+            ..Policy::default()
+        };
+        assert_eq!(sanitize(&html, &listed).unwrap().html, "");
+
+        assert!(is_data_image("data:image/jpeg;base64,/9j/4AAQ"));
+        assert!(is_data_image("data:image/gif;base64,R0lGODlhAQAB"));
+        for bad in [
+            "data:image/svg+xml;base64,PHN2Zz4=",
+            "data:text/html;base64,iVBORw0KGgo=",
+            "data:image/png,iVBORw0KGgo=",
+            "data:image/png;base64,",
+            "data:image/png;base64,PHN2Zz4=",
+            "data:image/png;base64,iVBORw0KGgo=\"onerror=",
+            "data:image/png;base64,iVBORw0KGgo AAAA",
+        ] {
+            assert!(!is_data_image(bad), "{bad}");
+        }
     }
 
     #[test]

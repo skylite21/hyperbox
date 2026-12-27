@@ -42,8 +42,8 @@ pub use model::{
 };
 pub use render::{Icons, Paper, render};
 pub use sanitize::{
-    Clean, IMAGE_HOST, MARKS, MAX_BYTES, Policy, RemoteImages, SanitizeError, is_hosted_image,
-    is_remote_image, remote_images, sanitize,
+    Clean, IMAGE_HOST, MARKS, MAX_BYTES, Policy, RemoteImages, SanitizeError, is_data_image,
+    is_hosted_image, is_remote_image, remote_images, sanitize,
 };
 pub use text::text_part;
 pub use upload::{HOST, Hosted, HttpImageHost, ImageHost, MAX_IMAGE_BYTES};

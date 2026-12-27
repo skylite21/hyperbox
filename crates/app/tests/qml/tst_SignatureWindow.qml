@@ -150,10 +150,11 @@ Item {
                   const code = test.named("signatureCode")
                   test.click(code)
                   code.cursorPosition = code.length
-                  test.type('<img src="https://example.com/mark.svg">')
+                  test.type('<img src="https://example.com/mark.svg"><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNoAAAAggCB2kUIOwAAAABJRU5ErkJggg==">')
               } },
             { what: "an edit makes it own HTML", until: () => test.model().design === "custom" },
-            { what: "an image from any https address stays", until: () => test.win.editor.previewLight.indexOf("https://example.com/mark.svg") >= 0,
+            { what: "an image from any https address stays", until: () => test.win.editor.previewLight.indexOf("https://example.com/mark.svg") >= 0 },
+            { what: "an image in the HTML itself stays", until: () => test.win.editor.previewLight.indexOf("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNoAAAAggCB2kUIOwAAAABJRU5ErkJggg==") >= 0,
               then: () => test.click(test.named("signatureHtml")) },
             { what: "the inspector says so", until: () => !!test.named("signatureDesignAgain"),
               then: () => test.click(test.named("signatureDesignAgain")) },

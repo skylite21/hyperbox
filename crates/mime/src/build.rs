@@ -1,5 +1,7 @@
 //! A Draft into RFC 5322 bytes for the Outbox.
 
+use std::borrow::Cow;
+
 use hyperbox_core::contract::model::{Address, Draft, DraftAttachment, Timestamp};
 use hyperbox_core::contract::{Error, Result};
 use mail_builder::MessageBuilder;
@@ -7,6 +9,7 @@ use mail_builder::headers::content_type::ContentType;
 use mail_builder::headers::date::Date;
 use mail_builder::headers::message_id::MessageId;
 use mail_builder::mime::MimePart;
+use mail_parser::decoders::base64::base64_decode;
 
 /// Header lines fold before they pass this many characters (RFC 5322 section 2.1.1).
 const LINE: usize = 78;
@@ -20,7 +23,8 @@ const MAX_ADDRESS: usize = 254;
 ///
 /// The body is the text, or text and HTML as `multipart/alternative`. Attachments with a
 /// `content_id` go with the HTML in `multipart/related` (without HTML they are plain
-/// attachments); the others make the message `multipart/mixed`. `Bcc` is kept (contract v2).
+/// attachments); the others make the message `multipart/mixed`. A `data:` image in the HTML
+/// becomes such a part too: Gmail and Outlook drop `data:` images. `Bcc` is kept (contract v2).
 ///
 /// [`Error::Invalid`] when the draft has no sender, or an address or message id that cannot be
 /// written safely in a header. Addresses must be ASCII: there is no SMTPUTF8 yet.
@@ -63,10 +67,87 @@ pub fn build(draft: &Draft, date: Timestamp, message_id: &str) -> Result<Vec<u8>
             .collect::<Result<Vec<_>>>()?;
         mail = mail.references(MessageId::new_list(refs.into_iter()));
     }
-    mail.body(body(draft)?)
+    let (html, images) = match &draft.html {
+        Some(html) => {
+            let (html, images) = data_images(html, &message_id_text(message_id)?);
+            (Some(html), images)
+        }
+        None => (None, Vec::new()),
+    };
+    mail.body(body(draft, html.as_deref(), &images)?)
         .write_to(&mut out)
         .map_err(|e| Error::Invalid(format!("cannot write the message: {e}")))?;
     Ok(out)
+}
+
+/// `html` with each `<img src="data:image/…;base64,…">` as `cid:`, and the parts these name. The
+/// same image twice is one part. An image that is not a readable PNG, JPEG or GIF stays as it is.
+fn data_images<'a>(html: &'a str, message_id: &str) -> (Cow<'a, str>, Vec<DraftAttachment>) {
+    const SRC: &str = " src=\"data:image/";
+    if !html.contains(SRC) {
+        return (Cow::Borrowed(html), Vec::new());
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut images: Vec<DraftAttachment> = Vec::new();
+    let mut rest = html;
+    while let Some(at) = rest.find("<img") {
+        let (before, tag) = rest.split_at(at);
+        out.push_str(before);
+        let (tag, after) = tag.split_at(tag_end(tag));
+        rest = after;
+        let part = tag.find(SRC).and_then(|at| {
+            let start = at + SRC.len();
+            let end = start + tag[start..].find('"')?;
+            let (_, data) = tag[start..end].split_once(";base64,")?;
+            let data = base64_decode(data.as_bytes())?;
+            Some((at, end, image_kind(&data)?, data))
+        });
+        let Some((at, end, kind, data)) = part else {
+            out.push_str(tag);
+            continue;
+        };
+        let known = images.iter().position(|image| image.data == data);
+        let n = known.unwrap_or(images.len()) + 1;
+        let id = format!("image{n}.{message_id}");
+        out.push_str(&tag[..at]);
+        out.push_str(&format!(" src=\"cid:{id}"));
+        out.push_str(&tag[end..]);
+        if known.is_none() {
+            images.push(DraftAttachment {
+                name: format!("image{n}.{kind}"),
+                mime_type: format!("image/{kind}"),
+                data,
+                content_id: Some(id),
+            });
+        }
+    }
+    out.push_str(rest);
+    (Cow::Owned(out), images)
+}
+
+/// Where the tag at the start of `html` ends: after its first `>` outside quotes.
+fn tag_end(html: &str) -> usize {
+    let mut quote = None;
+    for (at, byte) in html.bytes().enumerate() {
+        match (quote, byte) {
+            (None, b'>') => return at + 1,
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (Some(open), _) if open == byte => quote = None,
+            _ => {}
+        }
+    }
+    html.len()
+}
+
+/// The image format the first bytes name.
+fn image_kind(data: &[u8]) -> Option<&'static str> {
+    [
+        (&b"\x89PNG\r\n\x1a\n"[..], "png"),
+        (b"\xff\xd8\xff", "jpeg"),
+        (b"GIF8", "gif"),
+    ]
+    .into_iter()
+    .find_map(|(start, kind)| data.starts_with(start).then_some(kind))
 }
 
 /// The MIME tree: `mixed[ alternative[ text, related[ html, inline… ], calendar ],
@@ -75,12 +156,17 @@ pub fn build(draft: &Draft, date: Timestamp, message_id: &str) -> Result<Vec<u8>
 /// An iMIP part (`text/calendar; method=…`, RFC 6047 2.4) is the `calendar` body part, as
 /// Outlook and Exchange need it to show a meeting message, and also an `application/ics`
 /// file, for readers that look at attachments only (the form Google sends).
-fn body(draft: &Draft) -> Result<MimePart<'_>> {
+fn body<'a>(
+    draft: &'a Draft,
+    html: Option<&'a str>,
+    images: &'a [DraftAttachment],
+) -> Result<MimePart<'a>> {
     let text = MimePart::new(ContentType::new("text/plain"), draft.text.as_str());
     let (inline, files): (Vec<_>, Vec<_>) = draft
         .attachments
         .iter()
-        .partition(|file| draft.html.is_some() && file.content_id.is_some());
+        .chain(images)
+        .partition(|file| html.is_some() && file.content_id.is_some());
     let invite = files
         .iter()
         .find_map(|file| Some((calendar_method(&file.mime_type)?, file)))
@@ -91,8 +177,8 @@ fn body(draft: &Draft) -> Result<MimePart<'_>> {
             MimePart::new(kind, file.data.as_slice())
         });
     let mut alternatives = vec![text];
-    if let Some(html) = &draft.html {
-        let html = MimePart::new(ContentType::new("text/html"), html.as_str());
+    if let Some(html) = html {
+        let html = MimePart::new(ContentType::new("text/html"), html);
         alternatives.push(if inline.is_empty() {
             html
         } else {

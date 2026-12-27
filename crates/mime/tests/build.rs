@@ -391,3 +391,51 @@ fn attached_mail_is_not_base64() {
     assert_eq!(meta.attachments.len(), 1);
     assert_eq!(meta.attachments[0].mime_type, "message/rfc822");
 }
+
+/// Gmail and Outlook drop `data:` images: each one goes as a part that the HTML names.
+#[test]
+fn data_images_go_as_inline_parts() {
+    // "\x89PNG\r\n\x1a\n" and "GIF89a".
+    const PNG: &str = "data:image/png;base64,iVBORw0KGgo=";
+    const GIF: &str = "data:image/png;base64,R0lGODlh";
+    const BROKEN: &str = "<img src=\"data:image/png;base64,AAAA\"><img src=\"data:image/png,x\">";
+    let text = "&lt;img src=\"data:image/png;base64,iVBORw0KGgo=\"&gt;";
+    let html = format!(
+        "<p>{text}</p><img alt=\"a > b\" src=\"{PNG}\" width=\"8\"><img src=\"{GIF}\">\
+         <img src=\"{PNG}\">{BROKEN}<img src=\"https://example.com/a.png\"><img src=\"{PNG}"
+    );
+    let draft = Draft {
+        from: Some(addr(None, "zoe@example.com")),
+        to: vec![addr(None, "lina@example.com")],
+        text: "Zoë".into(),
+        html: Some(html),
+        ..Draft::default()
+    };
+    let raw = build(&draft, DATE, "n@example.com").unwrap();
+    assert!(String::from_utf8_lossy(&raw).contains("multipart/related"));
+    let sent = hyperbox_mime::parse_draft(&raw).unwrap();
+    assert_eq!(
+        sent.html.unwrap().trim_end(),
+        format!(
+            "<p>{text}</p><img alt=\"a > b\" src=\"cid:image1.n@example.com\" width=\"8\">\
+             <img src=\"cid:image2.n@example.com\"><img src=\"cid:image1.n@example.com\">{BROKEN}\
+             <img src=\"https://example.com/a.png\"><img src=\"{PNG}"
+        )
+    );
+    let parts: Vec<_> = sent
+        .attachments
+        .iter()
+        .map(|a| (a.content_id.as_deref(), a.mime_type.as_str(), &a.data[..]))
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            (
+                Some("image1.n@example.com"),
+                "image/png",
+                &b"\x89PNG\r\n\x1a\n"[..]
+            ),
+            (Some("image2.n@example.com"), "image/gif", b"GIF89a"),
+        ]
+    );
+}
